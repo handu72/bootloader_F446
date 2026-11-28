@@ -1,0 +1,53 @@
+Perfekt. Dann würde ich das Format von Anfang an sauber selbst definieren, statt uns an ein bestehendes Format anzulehnen.
+
+Ich schlage vor, wir verwenden eine eigene Kennung:
+
+UNSER FIRMWARE-FORMAT
+
+# **0x464D5742**
+
+**FMWB – Firmware Boot**
+
+32 Bit · 4 Byte · fest definiert
+
+`46 4D 57 42` = ASCII „FMWB“
+
+### **Mein Vorschlag für Version 1 unseres Image-Headers**
+
+Wir legen ein festes Binärformat mit Little-Endian für alle Mehrbyte-Zahlen fest.
+
+| Offset | Größe    | Feld              | Bedeutung                        |
+| ------ | -------- | ----------------- | -------------------------------- |
+| 0      | 4 Byte   | Magic             | `0x464D5742`                     |
+| 4      | 2 Byte   | Header-Version    | Formatversion                    |
+| 6      | 2 Byte   | Header-Größe      | Größe des Headers                |
+| 8      | 4 Byte   | Hardware-ID       | Zielhardware                     |
+| 12     | 4 Byte   | Firmware-Version  | Versionsnummer                   |
+| 16     | 4 Byte   | Payload-Größe     | Größe der Applikation            |
+| 20     | 4 Byte   | Payload-CRC32     | Übertragungs-/Integritätsprüfung |
+| 24     | 4 Byte   | Signaturverfahren | Kennung des Verfahrens           |
+| 28     | 4 Byte   | Flags             | Reservierte Eigenschaften        |
+| 32     | 64 Byte  | Signatur          | ECDSA P-256                      |
+| 96     | variabel | Payload           | Eigentliche Firmware             |
+
+**Gesamter fester Header: 96 Byte.**
+
+### **Drei wichtige Entscheidungen**
+
+1. **Magic Number:** `FMWB` bleibt unverändert.
+2. **Header-Version:** Änderungen am Format bekommen eine neue Version. Der Bootloader lehnt unbekannte Versionen ab.
+3. **Signatur:** Wir definieren exakt, welche Bytes signiert werden. Mein Vorschlag: Header-Metadaten ohne Signaturfeld plus vollständige Payload. So können Metadaten und Firmware nicht unbemerkt verändert werden.
+
+Die CRC32 dient nur zur Fehlererkennung. Die digitale Signatur ist für die Authentifizierung entscheidend.
+
+### **Eine Architekturentscheidung würde ich noch treffen**
+
+Ich würde den Header nicht direkt am Anfang der Applikation im internen Flash platzieren, sondern so:
+
+- Externes Flash: Header + Firmware-Image.
+- Internes Flash: nur die eigentliche Applikation ab `0x08004000`.
+- Bootloader: prüft den Header und die Signatur und installiert anschließend die Payload.
+
+Das hält den Applikationsstart einfach und die beiden Bereiche sauber getrennt.
+
+**Damit hätten wir eine eigene, klar versionierte Firmware-Schnittstelle, die wir später erweitern können, ohne das Grundkonzept neu zu entwickeln.**
