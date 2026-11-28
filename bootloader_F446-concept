@@ -1,0 +1,323 @@
+# STM32F446 Bootloader – Startplan
+
+**Stand:** 28.11.2026  
+**Projekt:** Eigener STM32F446-Bootloader, bare-metal, ohne STM32 HAL
+
+## 1. Projektziel
+
+Wir entwickeln einen eigenen Bootloader mit folgenden Funktionen:
+
+- Bootloader startet nach jedem Reset zuerst.
+- Ein GPIO-Pin ermöglicht den gezielten Einstieg in den Bootloader.
+- Firmware-Update über UART.
+- Externer SPI-NOR-Flash als Zwischenspeicher.
+- Kryptografische Signaturprüfung der Firmware.
+- Schutz gegen einfaches Auslesen und Kopieren der Firmware.
+- Recovery-Möglichkeit bei Stromausfall während eines Updates.
+- Applikation wird nur gestartet, wenn sie gültig ist.
+
+**Schutzziel:** Manipulation und einfaches Kopieren der Firmware erschweren. Kein Anspruch auf vollständigen Schutz gegen professionelle invasive Laborangriffe.
+
+## 2. Hardware – zuerst klären
+
+Bevor wir mit der Implementierung beginnen, benötigen wir:
+
+- [ ] Exakte STM32F446-Variante (z. B. F446RE oder F446ZE).
+- [ ] Flash-Größe des konkreten Controllers.
+- [ ] Verwendetes Board bzw. Schaltplan.
+- [ ] UART-Pins für das Firmware-Update.
+- [ ] SPI-Pins für den externen Flash.
+- [ ] GPIO-Pin für den Boot-Modus.
+- [ ] Exakten Typ des externen SPI-NOR-Flashs.
+
+**Vorschlag für externen Flash:** W25Q128JV mit 16 MB. Die konkrete Variante und ihre elektrischen Eigenschaften müssen wir vor dem Anschluss prüfen.
+
+## 3. Internes Flash-Layout
+
+Vorläufiger Vorschlag für einen STM32F446 mit 512 KB internem Flash:
+
+| Bereich | Adresse | Größe |
+|---|---:|---:|
+| Bootloader, Sector 0 | `0x08000000` | 16 KB |
+| Applikation | `0x08004000` | Rest des Flashs |
+
+Die STM32F446-Flash-Sektoren haben unterschiedliche Größen. Deshalb muss der Flash-Treiber die tatsächlichen Sektorgrenzen des konkreten Derivats berücksichtigen.
+
+Die Applikation erhält ein eigenes Linker-Script mit:
+
+- FLASH ORIGIN: `0x08004000`
+- FLASH LENGTH: entsprechend der tatsächlichen Flash-Größe abzüglich Bootloader-Bereich.
+
+Das Layout wird erst nach Bestätigung der MCU-Variante verbindlich.
+
+## 4. Bootloader-Einstieg über GPIO
+
+Der Bootloader wird immer zuerst gestartet.
+
+Beim Reset liest er einen dedizierten GPIO-Eingang:
+
+| GPIO-Zustand | Aktion |
+|---|---|
+| LOW | UART-Bootloader-Modus |
+| HIGH | Firmware prüfen und Applikation starten |
+
+### Hardwarebeschaltung
+
+Vorgesehen ist:
+
+- GPIO als Eingang.
+- Externer Pull-up, beispielsweise 10 kΩ nach 3,3 V.
+- Taster zwischen GPIO und GND.
+- Beim Einschalten gedrückt: Bootloader-Modus.
+- Nicht gedrückt: normaler Start der Applikation.
+
+Den konkreten Pin legen wir anhand des Schaltplans fest. PA13 und PA14 sollen für SWD möglichst frei bleiben.
+
+Zusätzlich kann die Applikation später einen kontrollierten Neustart in den Bootloader anfordern.
+
+Der GPIO bleibt aber der unabhängige Recovery-Einstieg, falls die Applikation nicht mehr funktioniert.
+
+## 5. Update-Architektur
+
+Geplanter Ablauf:
+
+1. Reset.
+2. Bootloader startet.
+3. GPIO für Boot-Modus prüfen.
+4. Wenn kein Update angefordert wurde: internes Applikations-Image prüfen.
+5. Bei gültigem Image: Applikation starten.
+6. Bei gedrücktem Boot-Taster oder ungültiger Applikation: UART-Update-Modus anbieten.
+7. Neue Firmware über UART empfangen.
+8. Firmware im externen SPI-NOR-Flash zwischenspeichern.
+9. CRC und digitale Signatur prüfen.
+10. Erst nach erfolgreicher Prüfung internen Applikationsbereich löschen und programmieren.
+11. Internes Image erneut prüfen.
+12. Applikation starten.
+
+**Wichtig:** Der Bootloader darf während eines Updates niemals überschrieben werden.
+
+Der externe Flash ist keine Vertrauensinstanz. Auch nach einem Neustart oder Recovery muss die Firmware-Signatur erneut geprüft werden.
+
+Bei Stromausfall muss der Bootloader erneut starten und die Installation aus dem externen Flash fortsetzen oder ein neues Update ermöglichen.
+
+## 6. Firmware-Image und Sicherheit
+
+Das Firmware-Image erhält einen Header mit:
+
+- Magic Number
+- Formatversion
+- Hardware-/Produkttyp
+- Firmware-Version
+- Payload-Größe
+- Hash bzw. Prüfsumme
+- Digitale Signatur
+
+### Sicherheitsregeln
+
+- CRC32 erkennt Übertragungsfehler, bietet aber keine Authentifizierung.
+- Die digitale Signatur schützt gegen manipulierte oder nicht autorisierte Firmware.
+- Der private Signierschlüssel bleibt auf dem PC.
+- Der private Schlüssel wird niemals in den STM32 geschrieben.
+- Der öffentliche Schlüssel wird im Bootloader hinterlegt.
+- Signaturprüfung vor Installation und vor Applikationsstart.
+- Anti-Downgrade muss separat gelöst werden. Ein Versionsfeld allein verhindert kein Zurücksetzen auf eine ältere Firmware.
+
+Wir verwenden eine etablierte Kryptografie-Bibliothek und implementieren keine eigene Kryptografie.
+
+## 7. Schutzmaßnahmen für die Produktion
+
+Erst aktivieren, wenn Bootloader, Update und Recovery zuverlässig funktionieren:
+
+- RDP Level 1 prüfen und testen.
+- WRP zum Schutz des Bootloader-Sektors prüfen.
+- PCROP-Unterstützung für das konkrete Derivat im Referenzhandbuch verifizieren.
+- Option Bytes dokumentieren.
+- Debugging und Recovery nach Aktivierung erneut testen.
+
+**RDP Level 2 wird nicht verwendet.** Diese Einstellung ist irreversibel.
+
+RDP, WRP und PCROP sind keine Garantie gegen professionelle physische Angriffe.
+
+Option Bytes werden nicht während der ersten Entwicklungsphase gesetzt.
+
+## 8. Softwarestruktur
+
+```text
+STM32F446_PROJECT/
+├── BOOTLOADER/
+│   ├── startup/
+│   ├── core/
+│   │   ├── boot.c
+│   │   ├── boot_jump.c
+│   │   └── boot_validate.c
+│   ├── drivers/
+│   │   ├── flash_internal.c
+│   │   ├── spi.c
+│   │   └── uart.c
+│   ├── security/
+│   │   ├── signature.c
+│   │   ├── crc32.c
+│   │   └── firmware_header.c
+│   └── bootloader.ld
+├── APPLICATION/
+│   ├── startup/
+│   ├── drivers/
+│   ├── modules/
+│   └── application.ld
+├── EXTERNAL_FLASH/
+│   ├── spi_flash.c
+│   └── update_storage.c
+└── PC_TOOL/
+    ├── firmware_sign.py
+    └── firmware_upload.py
+```
+
+## 9. Entwicklungsplan
+
+### Schritt 1 – Hardware und MCU festlegen
+
+- [ ] Exakte MCU-Variante bestätigen.
+- [ ] Flash-Größe prüfen.
+- [ ] Board und Schaltplan prüfen.
+- [ ] UART-Pins auswählen.
+- [ ] SPI-Pins auswählen.
+- [ ] Boot-GPIO auswählen.
+- [ ] Externen Flash festlegen.
+
+**Ergebnis:** Verbindlicher Pinplan und Flash-Speicherplan.
+
+### Schritt 2 – Bootloader-Grundgerüst
+
+- [ ] Minimales Projekt ohne HAL aufsetzen.
+- [ ] Startup-Code prüfen.
+- [ ] Bootloader-Linker-Script erstellen.
+- [ ] GPIO-Boot-Abfrage implementieren.
+- [ ] UART-Ausgabe für Statusmeldungen einrichten.
+
+**Ergebnis:** Nach Reset startet der Bootloader. Der Taster hält ihn zuverlässig im Boot-Modus.
+
+### Schritt 3 – Applikationsstart
+
+- [ ] Applikations-Linker-Script auf den festgelegten Start verschieben.
+- [ ] Vektortabelle an den Applikationsanfang legen.
+- [ ] Vektortabelle vor dem Sprung plausibilisieren.
+- [ ] Interrupts deaktivieren.
+- [ ] SysTick und aktive Peripherie/DMA kontrolliert stilllegen.
+- [ ] `SCB->VTOR` setzen.
+- [ ] MSP aus dem ersten Vektorwort laden.
+- [ ] Reset-Handler der Applikation aufrufen.
+- [ ] Kaltstart und wiederholte Reset-Zyklen testen.
+
+**Ergebnis:** Bootloader startet eine korrekt gelinkte Applikation zuverlässig.
+
+### Schritt 4 – Interner Flash-Treiber
+
+- [ ] Unlock-/Lock-Sequenz implementieren.
+- [ ] Status- und Fehlerflags auswerten.
+- [ ] Sektor-Erase implementieren.
+- [ ] Programmierbreite/PSIZE gemäß Versorgungsspannung und Referenzhandbuch einstellen.
+- [ ] Schreib- und Lesevorgänge testen.
+- [ ] Sicherstellen, dass der Bootloader-Bereich unangetastet bleibt.
+
+**Ergebnis:** Applikationsbereich kann kontrolliert gelöscht und programmiert werden.
+
+### Schritt 5 – Externer SPI-NOR-Flash
+
+- [ ] JEDEC-ID auslesen.
+- [ ] Statusregister auslesen.
+- [ ] Write Enable implementieren.
+- [ ] Page Program implementieren.
+- [ ] Sector Erase implementieren.
+- [ ] Busy-/Timeout-Behandlung ergänzen.
+- [ ] Lesen, Schreiben und Löschen testen.
+
+**Ergebnis:** Externer Flash kann als Update-Zwischenspeicher verwendet werden.
+
+### Schritt 6 – Imageformat und PC-Tool
+
+- [ ] Headerformat festlegen.
+- [ ] Byte-Reihenfolge festlegen.
+- [ ] CRC32 implementieren.
+- [ ] PC-Tool zum Erzeugen des Images schreiben.
+- [ ] PC-Tool zur UART-Übertragung schreiben.
+- [ ] UART-Protokoll mit Sequenznummern, ACK/NACK, Timeout und Größenlimits festlegen.
+
+**Ergebnis:** Firmware kann reproduzierbar übertragen und gespeichert werden.
+
+### Schritt 7 – Signaturprüfung
+
+- [ ] Signaturverfahren und Bibliothek auswählen.
+- [ ] Testschlüssel erzeugen.
+- [ ] Privaten Schlüssel auf dem PC belassen.
+- [ ] Image auf dem PC signieren.
+- [ ] Öffentlichen Schlüssel im Bootloader integrieren.
+- [ ] Signatur vor Installation prüfen.
+- [ ] Signatur vor Applikationsstart prüfen.
+- [ ] Tests mit verändertem Image und falscher Signatur durchführen.
+
+**Ergebnis:** Nicht autorisierte Firmware wird abgelehnt.
+
+### Schritt 8 – Update und Recovery
+
+- [ ] Update-Zustandsinformationen robust speichern.
+- [ ] Stromausfall während des Empfangs simulieren.
+- [ ] Stromausfall während des Löschens simulieren.
+- [ ] Stromausfall während des Programmierens simulieren.
+- [ ] Stromausfall während der Verifikation simulieren.
+- [ ] Wiederaufnahme oder erneute Installation aus dem externen Flash testen.
+- [ ] Bootloader-Schutz nachweisen.
+
+**Ergebnis:** Ein unterbrochenes Update führt nicht zu einem dauerhaft unbrauchbaren Gerät.
+
+### Schritt 9 – Produktionskonfiguration
+
+- [ ] RDP Level 1 testen.
+- [ ] WRP testen.
+- [ ] PCROP nur nach bestätigter Unterstützung und Tests verwenden.
+- [ ] Option Bytes dokumentieren.
+- [ ] Recovery nach Aktivierung aller Schutzmaßnahmen testen.
+
+**Ergebnis:** Reproduzierbare Produktionskonfiguration.
+
+## 10. Test- und Abnahmekriterien
+
+- [ ] Normaler Reset startet bei gültiger Firmware die Applikation.
+- [ ] Gedrückter Boot-Taster startet den UART-Bootloader.
+- [ ] Ungültige Applikation führt nicht zu einem unkontrollierten Sprung.
+- [ ] Ungültige oder nicht signierte Firmware wird abgelehnt.
+- [ ] Falsche Hardware-ID wird abgelehnt.
+- [ ] Unzulässige Image-Größe wird abgelehnt.
+- [ ] Stromausfall in jeder Update-Phase lässt Recovery zu.
+- [ ] Bootloader-Sektor wird bei keinem Update gelöscht.
+- [ ] Debug-/Option-Byte-Konfiguration ist dokumentiert und reproduzierbar.
+
+## 11. CRA-Bezug
+
+Der Boot-Modus-Pin ist eine sinnvolle Recovery- und Wartungsfunktion, erfüllt für sich allein aber keine CRA-Anforderung.
+
+Für die Produktkonformität müssen unter anderem betrachtet werden:
+
+- Bedrohungsanalyse und Risikobewertung.
+- Sichere Update-Mechanismen.
+- Integrität und Authentizität der Firmware.
+- Schwachstellenbehandlung und Sicherheitsupdates.
+- Technische Dokumentation und Nachweise.
+
+Die konkreten Anforderungen und Fristen müssen für das Produkt und dessen Inverkehrbringen separat bewertet werden. Dieser Startplan ist keine Konformitätsbewertung oder Rechtsberatung.
+
+---
+
+## 12. Unser Startpunkt für morgen
+
+**Als Erstes benötigen wir die genaue STM32F446-Bestellbezeichnung und den Schaltplan bzw. die verwendeten Pins.**
+
+Danach legen wir verbindlich fest:
+
+1. Internes Flash-Layout.
+2. UART- und SPI-Pins.
+3. Boot-GPIO und Beschaltung.
+4. Linker-Adressen für Bootloader und Applikation.
+
+Anschließend erstellen wir das minimale Bootloader-Projekt und testen den GPIO-gesteuerten Startpfad – zunächst ohne Option-Byte-Sperren.
+
+**Wichtigste Regel für die Entwicklung:** Erst Funktion und Recovery zuverlässig testen, danach Sicherheitsoptionen für die Produktion aktivieren.
