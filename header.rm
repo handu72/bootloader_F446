@@ -46,5 +46,399 @@ Ich würde den Header nicht direkt am Anfang der Applikation im internen Flash p
 - Bootloader: prüft den Header und die Signatur und installiert anschließend die Payload.
 
 Das hält den Applikationsstart einfach und die beiden Bereiche sauber getrennt.
+STM32F446 – Eigener Bootloader
 
-**Damit hätten wir eine eigene, klar versionierte Firmware-Schnittstelle, die wir später erweitern können, ohne das Grundkonzept neu zu entwickeln.**
+Projektstand: 30.11.2026
+Architektur: Bare-Metal, ohne STM32 HAL
+Sprache: C
+Status: Hardwareplanung und Architekturfestlegung
+
+1. Projektziel
+
+Entwicklung eines eigenen Bootloaders für den STM32F446 mit folgenden Funktionen:
+
+Bootloader startet nach jedem Reset zuerst.
+Boot-Modus über einen dedizierten GPIO-Taster.
+Firmware-Update über UART.
+Externer SPI-NOR-Flash als Firmware-Zwischenspeicher.
+I²C-FRAM zur Speicherung von Update-Statusinformationen.
+Kryptografische Signaturprüfung.
+Gerätebindung über die eindeutige STM32-UID.
+Recovery nach Stromausfall während eines Updates.
+Applikation wird nur gestartet, wenn sie gültig ist.
+
+Schutzziel: Manipulation und einfaches Kopieren der Firmware erschweren. Kein Anspruch auf vollständigen Schutz gegen professionelle invasive Laborangriffe.
+
+2. Festgelegte Hardware
+Komponente	Typ	Status
+Mikrocontroller	STM32F446V	Festgelegt
+Interner Flash	Abhängig von genauer MCU-Variante	Offen
+Externer FRAM	MB85RC256	Vorhanden
+FRAM-Schnittstelle	I²C	Bereits fertig
+Externer NOR-Flash	Winbond W25Q128JVSIQ	Bestellt
+NOR-Kapazität	16 MB	Festgelegt
+NOR-Schnittstelle	Single-SPI	Festgelegt
+UART	Firmware-Update	Pinbelegung offen
+Boot-GPIO	Boot-Modus	Pinbelegung offen
+2.1 STM32F446
+
+Die genaue Bestellbezeichnung muss noch bestätigt werden.
+
+Beispiele:
+
+STM32F446VET6
+STM32F446VCT6
+
+Die tatsächliche Flash-Größe und das Gehäuse werden anhand der vollständigen Bestellbezeichnung geprüft.
+
+2.2 MB85RC256 – I²C-FRAM
+
+Der FRAM ist bereits vorhanden und die I²C-Anbindung ist fertiggestellt.
+
+Verwendung:
+
+Update-Zustand speichern.
+Empfangsstatus dokumentieren.
+Installationsstatus speichern.
+Recovery nach Stromausfall ermöglichen.
+Fehlerzustände dokumentieren.
+
+Der vorhandene I²C-Treiber wird übernommen und nicht unnötig neu entwickelt.
+
+2.3 Winbond W25Q128JVSIQ
+
+Geplanter externer Firmware-Speicher:
+
+Kapazität: 128 Mbit / 16 MB.
+Schnittstelle: Single-SPI.
+Verwendung als temporärer Firmware-Speicher.
+Keine parallele Image-Speicherung.
+Kein A/B-Update.
+Kein Quad-SPI.
+
+Geplante Treiberfunktionen:
+
+JEDEC-ID lesen.
+Statusregister lesen.
+Write Enable.
+Page Program.
+Sector Erase.
+Block Erase.
+Daten lesen.
+Busy- und Timeout-Behandlung.
+
+Die genaue Bausteinvariante und die elektrischen Anforderungen werden vor Inbetriebnahme anhand des Datenblatts geprüft.
+
+3. Geräteidentifikation über STM32-UID
+
+Der STM32F446 besitzt eine werkseitig programmierte 96-Bit-Unique-ID.
+
+Diese UID muss noch ausgelesen werden.
+
+3.1 Vorgesehene Umsetzung
+
+Die autorisierte UID wird fest im neuen Bootloader-Code hinterlegt.
+
+Beispiel:
+
+c
+static const uint32_t authorized_uid[3] =
+{
+    0x12345678,
+    0xABCDEF12,
+    0x98765432
+};
+
+
+Die Werte sind Platzhalter.
+
+Beim Start:
+
+Tatsächliche UID aus dem System Memory lesen.
+Mit der fest hinterlegten UID vergleichen.
+Bei Übereinstimmung den vorgesehenen Update-Betrieb freigeben.
+Bei Abweichung das Firmware-Update sperren.
+
+Die UID wird nicht vom PC-Tool als vertrauenswürdiger Wert vorgegeben.
+
+Wichtig: Die UID dient zur Gerätebindung und Identifikation. Sie ist kein Geheimnis und ersetzt keine kryptografische Authentifizierung.
+
+Die digitale Firmware-Signatur bleibt deshalb unabhängig von der UID-Prüfung erforderlich.
+
+4. Internes Flash-Layout
+
+Vorläufiger Vorschlag:
+
+Bereich	Adresse	Größe
+Bootloader	0x08000000	16 KB
+Applikation	0x08004000	Restlicher Flash
+
+Die genaue Flash-Größe und Sektoraufteilung müssen anhand der vollständigen MCU-Bestellbezeichnung bestätigt werden.
+
+Der Bootloader liegt im ersten Flash-Sektor und darf während eines Updates niemals gelöscht oder überschrieben werden.
+
+Die Applikation erhält ein eigenes Linker-Script.
+
+Vorläufig:
+
+text
+FLASH ORIGIN = 0x08004000
+FLASH LENGTH = tatsächliche Flash-Größe minus reservierter Bootloader-Bereich
+
+5. Bootloader-Einstieg über GPIO
+
+Der Bootloader wird nach jedem Reset zuerst gestartet.
+
+Vorgesehene Beschaltung:
+
+GPIO als Eingang.
+Externer Pull-up, beispielsweise 10 kΩ.
+Taster zwischen GPIO und GND.
+LOW = Boot-Modus.
+HIGH = normaler Startpfad.
+
+PA13 und PA14 bleiben möglichst für SWD reserviert.
+
+Zusätzlich kann die Applikation später einen kontrollierten Neustart in den Bootloader anfordern.
+
+Der GPIO bleibt als unabhängiger Recovery-Einstieg erhalten.
+
+6. Update-Architektur
+
+Es wird ausschließlich ein Firmware-Image verwendet.
+
+Kein A/B-System und keine parallele Image-Speicherung.
+
+Geplanter Ablauf:
+
+Reset.
+Bootloader startet.
+GPIO für Boot-Modus prüfen.
+STM32-UID lesen und prüfen.
+Bei normalem Start internes Applikations-Image prüfen.
+Bei gültiger Firmware Applikation starten.
+Bei gedrücktem Boot-Taster oder ungültiger Applikation UART-Update-Modus anbieten.
+Firmware über UART empfangen.
+Firmware vollständig im externen SPI-NOR speichern.
+CRC und digitale Signatur prüfen.
+Erst nach erfolgreicher Prüfung internen Applikationsbereich löschen.
+Neue Firmware programmieren.
+Internes Image erneut prüfen.
+Update als abgeschlossen markieren.
+Applikation starten.
+
+Der externe SPI-NOR ist keine Vertrauensinstanz. Die Signatur muss auch nach einem Neustart erneut geprüft werden.
+
+7. Recovery und Stromausfall
+
+Der MB85RC256 dient zur Speicherung des Update-Zustands.
+
+Vorgesehene Zustände:
+
+text
+IDLE
+RECEIVING
+IMAGE_RECEIVED
+SIGNATURE_VERIFIED
+INSTALLING
+INSTALLATION_VERIFIED
+COMPLETE
+ERROR
+
+
+Bei einem Stromausfall:
+
+Während des Empfangs: Unvollständiges Image nicht installieren.
+Nach vollständigem Empfang: Image erneut prüfen.
+Während des internen Löschens: Installation aus dem externen NOR erneut beginnen.
+Während des Programmierens: Applikationsbereich erneut programmieren.
+Während der Verifikation: Prüfung nach Neustart wiederholen.
+
+Da kein zweites Image vorhanden ist, muss der externe SPI-NOR das vollständige Update-Image bis zum erfolgreichen Abschluss der Installation behalten.
+
+Der Bootloader darf erst nach erfolgreicher interner Verifikation den Update-Zustand auf COMPLETE setzen.
+
+8. Firmware-Sicherheit
+
+Das Firmware-Image erhält einen Header mit:
+
+Magic Number.
+Formatversion.
+Hardware-/Produkttyp.
+Firmware-Version.
+Payload-Größe.
+Hash.
+Digitale Signatur.
+
+Sicherheitsregeln:
+
+CRC32 erkennt Übertragungsfehler.
+CRC32 ersetzt keine Signaturprüfung.
+Private Signierschlüssel bleiben auf dem PC.
+Öffentlicher Schlüssel wird im Bootloader hinterlegt.
+Signaturprüfung vor Installation.
+Signaturprüfung vor Applikationsstart.
+Hardware-ID wird geprüft.
+Image-Größen werden geprüft.
+Anti-Downgrade wird separat berücksichtigt.
+
+Es wird eine etablierte Kryptografie-Bibliothek verwendet.
+
+9. Softwarestruktur
+text
+STM32F446_PROJECT/
+│
+├── BOOTLOADER/
+│   ├── startup/
+│   ├── core/
+│   │   ├── boot.c
+│   │   ├── boot_jump.c
+│   │   └── boot_validate.c
+│   │
+│   ├── drivers/
+│   │   ├── flash_internal.c
+│   │   ├── spi.c
+│   │   └── uart.c
+│   │
+│   ├── security/
+│   │   ├── stm32_uid.c
+│   │   ├── stm32_uid.h
+│   │   ├── signature.c
+│   │   ├── crc32.c
+│   │   └── firmware_header.c
+│   │
+│   └── bootloader.ld
+│
+├── APPLICATION/
+│   ├── startup/
+│   ├── drivers/
+│   ├── modules/
+│   └── application.ld
+│
+├── EXTERNAL_FLASH/
+│   ├── spi_flash.c
+│   └── update_storage.c
+│
+├── FRAM/
+│   └── vorhandener_I2C_Treiber
+│
+└── PC_TOOL/
+    ├── firmware_sign.py
+    └── firmware_upload.py
+
+10. Entwicklungsplan
+Schritt 1 – Hardware abschließen
+Vollständige MCU-Bestellbezeichnung bestätigen.
+Interne Flash-Größe prüfen.
+Schaltplan prüfen.
+UART-Pins festlegen.
+SPI-Pins festlegen.
+Boot-GPIO festlegen.
+UID auslesen.
+Winbond-Baustein nach Lieferung prüfen.
+Schritt 2 – Bootloader-Grundgerüst
+Bare-Metal-Projekt ohne HAL.
+Startup-Code prüfen.
+Linker-Script erstellen.
+GPIO-Boot-Abfrage implementieren.
+UART-Statusmeldungen implementieren.
+Schritt 3 – Applikationsstart
+Applikations-Linker-Script erstellen.
+Vektortabelle verschieben.
+Interrupts und Peripherie kontrolliert stilllegen.
+SCB->VTOR setzen.
+MSP laden.
+Reset-Handler aufrufen.
+Reset- und Kaltstarttests durchführen.
+Schritt 4 – Interner Flash
+Unlock-/Lock-Sequenz.
+Status- und Fehlerflags.
+Sektor-Erase.
+Programmierung.
+Lesen und Vergleichen.
+Bootloader-Schutz testen.
+Schritt 5 – Externer SPI-NOR
+SPI-Treiber.
+JEDEC-ID.
+Statusregister.
+Write Enable.
+Page Program.
+Sector Erase.
+Lesen und Schreiben testen.
+Schritt 6 – FRAM und Update-Verwaltung
+Vorhandenen I²C-Treiber integrieren.
+Update-Zustände definieren.
+Zustandsdaten robust speichern.
+Recovery-Logik implementieren.
+Schritt 7 – Imageformat und PC-Tool
+Image-Header festlegen.
+Byte-Reihenfolge festlegen.
+CRC32.
+UART-Protokoll.
+Sequenznummern.
+ACK/NACK.
+Timeouts.
+Größenlimits.
+Schritt 8 – Signaturprüfung
+Signaturverfahren auswählen.
+Testschlüssel erzeugen.
+PC-seitige Signierung.
+Öffentlichen Schlüssel integrieren.
+Signatur vor Installation prüfen.
+Signatur vor Applikationsstart prüfen.
+Schritt 9 – Recovery testen
+Stromausfall während Empfang simulieren.
+Stromausfall während Löschen simulieren.
+Stromausfall während Programmierung simulieren.
+Stromausfall während Verifikation simulieren.
+Wiederherstellung aus externem NOR testen.
+Schritt 10 – Produktionsschutz
+RDP Level 1 prüfen.
+WRP prüfen.
+PCROP-Unterstützung verifizieren.
+Option Bytes dokumentieren.
+Recovery nach Aktivierung erneut testen.
+
+RDP Level 2 wird nicht verwendet.
+
+11. Test- und Abnahmekriterien
+Bootloader startet nach jedem Reset.
+Boot-Taster aktiviert den UART-Bootloader.
+Falsche UID sperrt den Update-Vorgang.
+Richtige UID gibt den Update-Vorgang frei.
+Ungültige Firmware wird abgelehnt.
+Falsche Signatur wird abgelehnt.
+Falsche Hardware-ID wird abgelehnt.
+Unzulässige Image-Größe wird abgelehnt.
+Stromausfall führt zu einem wiederherstellbaren Zustand.
+Bootloader-Sektor bleibt unangetastet.
+Applikation startet nur bei gültigem Image.
+12. Aktuelle Grundentscheidungen
+Thema	Entscheidung
+MCU	STM32F446V
+Programmierung	Bare-Metal C
+STM32 HAL	Keine Verwendung
+UID	Fest im Bootloader-Code hinterlegt
+FRAM	MB85RC256 über I²C
+SPI-NOR	W25Q128JVSIQ, 16 MB
+SPI-Modus	Single-SPI
+Quad-SPI	Nicht vorgesehen
+Firmware-Images	Genau ein Image
+A/B-Update	Nicht vorgesehen
+Firmware-Update	UART
+Signaturprüfung	Vorgesehen
+Recovery	Über externen NOR und FRAM
+RDP Level 2	Ausgeschlossen
+13. Nächster konkreter Arbeitsschritt
+
+Zuerst benötigen wir:
+
+Vollständige Bestellbezeichnung des STM32F446V.
+Ausgelesene 96-Bit-UID.
+Schaltplan beziehungsweise Pinbelegung.
+
+Danach erstellen wir den verbindlichen Hardware- und Speicherplan.
+
+Anschließend beginnen wir mit dem minimalen Bootloader-Projekt.
+
+Entwicklungsgrundsatz: Erst Funktion und Recovery zuverlässig testen, danach die Produktionsschutzmaßnahmen aktivieren.
