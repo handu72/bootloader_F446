@@ -1,7 +1,3 @@
-Perfekt. Dann würde ich das Format von Anfang an sauber selbst definieren, statt uns an ein bestehendes Format anzulehnen.
-
-Ich schlage vor, wir verwenden eine eigene Kennung:
-
 UNSER FIRMWARE-FORMAT
 
 # **0x464D5742**
@@ -36,7 +32,8 @@ Wir legen ein festes Binärformat mit Little-Endian für alle Mehrbyte-Zahlen fe
 
 1. **Magic Number:** `FMWB` bleibt unverändert.
 2. **Header-Version:** Änderungen am Format bekommen eine neue Version. Der Bootloader lehnt unbekannte Versionen ab.
-3. **Signatur:** Wir definieren exakt, welche Bytes signiert werden. Mein Vorschlag: Header-Metadaten ohne Signaturfeld plus vollständige Payload. So können Metadaten und Firmware nicht unbemerkt verändert werden.
+3. **Signatur:** Wir definieren exakt, welche Bytes signiert werden.
+    Header-Metadaten ohne Signaturfeld plus vollständige Payload. So können Metadaten und Firmware nicht unbemerkt verändert werden.
 
 Die CRC32 dient nur zur Fehlererkennung. Die digitale Signatur ist für die Authentifizierung entscheidend.
 
